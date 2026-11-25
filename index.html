@@ -1535,10 +1535,15 @@ html body .add [hidden] { display: none !important; }
       const out = []; let cursor;
       for (let i = 0; i < 20; i++) {
         const r = await tdFetch("projects", { query: { limit: 200, cursor } });
-        ((r && r.results) || []).forEach((p) => { if (!p.is_deleted && !p.is_archived) out.push({ id: String(p.id), name: p.name || "", inboxProject: !!p.inbox_project }); });
+        ((r && r.results) || []).forEach((p) => { if (!p.is_deleted && !p.is_archived) out.push({ id: String(p.id), name: p.name || "", inboxProject: !!p.inbox_project,
+          parentId: p.parent_id == null ? "" : String(p.parent_id), childOrder: Number(p.child_order) || 0 }); });
         cursor = r && r.next_cursor; if (!cursor) break;
       }
-      return { projects: out };
+      const ids = new Set(out.map((p) => p.id)), kids = (pid) => out.filter((p) => (ids.has(p.parentId) ? p.parentId : "") === pid)
+        .sort((a, b) => (b.inboxProject - a.inboxProject) || (a.childOrder - b.childOrder));
+      const tree = []; const walk = (pid, depth) => { if (depth > 10) return; kids(pid).forEach((p) => { tree.push(p); walk(p.id, depth + 1); }); };
+      walk("", 0);
+      return { projects: tree.length === out.length ? tree : out };
     },
     async "find-tasks-by-date"(a) {
       const days = Math.max(1, Number(a.daysCount) || 1), ex = a.overdueOption === "exclude-overdue";
@@ -1762,7 +1767,8 @@ html body .add [hidden] { display: none !important; }
   const priRank = (p) => ({ p1: 1, p2: 2, p3: 3 }[p] || 4);
   // 今日このボードやTodoistで追加したタスク（新しいほど大きい数。古いものは0）
   const freshAt = (t) => { if (/^tmp-/.test(t.id)) return 9e15; const a = t.addedAt ? new Date(t.addedAt).getTime() : 0; return a && ymd(new Date(a)) === today() ? a : 0; };
-  const taskOrder = (a, b) => (freshAt(b) - freshAt(a)) || (priRank(a.priority) - priRank(b.priority));
+  const projRank = (t) => { const i = S.projects.findIndex((p) => p.id === t.projectId); return i < 0 ? 1e6 : i; };
+  const taskOrder = (a, b) => (projRank(a) - projRank(b)) || ((freshAt(a) ? 1 : 0) - (freshAt(b) ? 1 : 0)) || (freshAt(a) - freshAt(b)) || (priRank(a.priority) - priRank(b.priority));
 
   function errBlock(key, server) {
     const e = S.errors[key];
@@ -1903,9 +1909,19 @@ html body .add [hidden] { display: none !important; }
     // 並び順は自分で決めた順を優先し、まだ並べていないものは後ろに続ける
     const ord = S.order && S.order.date === td ? S.order.ids : [];
     const items = [...todayEv.map((e) => ({ key: "e:" + e.id, ev: e, html: eventLi(e, td, { drag: true }) })),
-      ...todayTasks.map((t) => ({ key: "t:" + t.id, fresh: freshAt(t), html: taskLi(t, { showDate: false, drag: true }) }))];
-    const pos = (k, x) => { const i = ord.indexOf(k); return i >= 0 ? i : x && x.fresh ? -1 : 1e6; };
-    const sorted = items.map((x, i) => ({ ...x, i })).sort((a, b) => pos(a.key, a) - pos(b.key, b) || a.i - b.i);
+      ...todayTasks.map((t) => ({ key: "t:" + t.id, task: t, html: taskLi(t, { showDate: false, drag: true }) }))];
+    const sorted = (() => {
+      if (!ord.length) return items;
+      const placed = ord.map((k) => items.find((x) => x.key === k)).filter(Boolean);
+      const rest = items.filter((x) => !ord.includes(x.key));
+      rest.filter((x) => x.task).forEach((x) => {
+        const pr = projRank(x.task);
+        let at = -1; placed.forEach((y, j) => { if (y.task && projRank(y.task) === pr) at = j; }); // 同じグループの最後のうしろ
+        if (at < 0) { const j = placed.findIndex((y) => y.task && projRank(y.task) > pr); at = (j < 0 ? placed.length : j) - 1; } // なければグループ順の位置
+        placed.splice(at + 1, 0, x);
+      });
+      return [...placed, ...rest.filter((x) => !x.task)];
+    })();
     // 予定は1行のコンパクト表示。終わった予定と4件目以降はたたんでおき、タスクが下に押し出されないようにする
     const EV_LIMIT = 3, nowMs = Date.now();
     const evItems = sorted.filter((x) => x.key.startsWith("e:"));

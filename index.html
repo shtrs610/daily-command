@@ -970,6 +970,12 @@ html body .selbox[aria-pressed="true"] { background: #ff8a3d; }
 html body .selbox[aria-pressed="true"]::after { content: "✓"; }
 html body li.item.is-sel { outline: 2px solid #ff8a3d; outline-offset: -2px; background: color-mix(in srgb, #ff8a3d 12%, var(--surface)) !important; }
 @media (max-width: 600px) { html body .selfab { right: 10px; bottom: 10px; padding: 8px 12px; } html body.selmode { padding-bottom: 240px; } }
+/* 予定のコピー */
+html body .acts-copy { flex-wrap: wrap; gap: 6px; align-items: center; border-top: 1px dashed var(--line); padding-top: 6px; }
+html body .acts-copy .cpdates { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+html body .acts-copy .cpd { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; font-weight: 700; padding: 2px 4px 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--c, #5ad1ff) 22%, var(--surface)); }
+html body .acts-copy .cpd button { all: unset; cursor: pointer; padding: 0 5px; font-weight: 900; opacity: .7; }
+html body .acts-copy .cpd button:hover { opacity: 1; }
 </style>
 </head>
 <body>
@@ -1917,9 +1923,19 @@ html body li.item.is-sel { outline: 2px solid #ff8a3d; outline-offset: -2px; bac
       ${open && canEditEv(e) ? `<div class="acts">
         <input type="date" id="emv-${esc(e.id)}" aria-label="移動先の日付" value="${esc(e.start)}">
         <button class="btn small" type="button" data-act="emove">この日へ移動</button>
+        <button class="btn small" type="button" data-act="ecopy">コピー</button>
         ${S.confirmId === "e:" + e.id
           ? `<span class="confirm">本当に削除しますか？ <button class="btn small danger" type="button" data-act="edelete-yes">削除する</button><button class="btn small" type="button" data-act="delete-no">やめる</button></span>`
           : `<button class="btn small danger" type="button" data-act="edelete">削除</button>`}
+      </div>` : ""}
+      ${open && canEditEv(e) && S.copy && S.copy.id === e.id ? `<div class="acts acts-copy">
+        <span class="memo-l">コピー先の日付（何日でも）</span>
+        <input type="date" id="ecp-${esc(e.id)}" aria-label="コピー先の日付を追加">
+        <button class="btn small" type="button" data-act="ecopy-next" data-n="1">翌日</button>
+        <button class="btn small" type="button" data-act="ecopy-next" data-n="7">1週間後</button>
+        <span class="cpdates">${S.copy.dates.map((x) => `<span class="cpd num">${md(x)}(${dow(x)})<button type="button" data-act="ecopy-rm" data-d="${x}" aria-label="${md(x)}を外す">×</button></span>`).join("") || `<span class="note">日付を選ぶと、ここに並びます</span>`}</span>
+        <button class="btn small primary" type="button" data-act="ecopy-go" ${S.copy.dates.length ? "" : "disabled"}>${S.copy.dates.length ? S.copy.dates.length + "日にコピーする" : "コピーする"}</button>
+        <button class="btn small" type="button" data-act="ecopy-cancel">やめる</button>
       </div>` : ""}
     </li>`;
   }
@@ -2314,6 +2330,11 @@ html body li.item.is-sel { outline: 2px solid #ff8a3d; outline-offset: -2px; bac
       else if (a === "edelete") { S.confirmId = "e:" + id; render(); }
       else if (a === "delete-no") { S.confirmId = null; render(); }
       else if (a === "edelete-yes" && !FX.poof(li)) quick(() => removeEventLocal(e), () => call(GC, "delete_event", { calendarId: e.cal, eventId: id, notificationLevel: "NONE" }), "予定を削除しました", GC, () => refreshEvents([e.cal]));
+      else if (a === "ecopy") { S.copy = S.copy && S.copy.id === id ? null : { id, dates: [] }; render(); }
+      else if (a === "ecopy-cancel") { S.copy = null; render(); }
+      else if (a === "ecopy-next") { copyAddDate(e, addDays((S.copy.dates.slice(-1)[0] || e.start), Number(btn.dataset.n))); }
+      else if (a === "ecopy-rm") { S.copy.dates = S.copy.dates.filter((x) => x !== btn.dataset.d); render(); }
+      else if (a === "ecopy-go") copyEvent(e, li);
       else if (a === "emove") {
         const v = $("emv-" + id).value; if (!v || v === e.start) return;
         moveEvent(e, diffDays(e.start, v), li);
@@ -3147,6 +3168,46 @@ html body li.item.is-sel { outline: 2px solid #ff8a3d; outline-offset: -2px; bac
       () => call(TD, "update-tasks", { tasks: list.map((t) => ({ id: t.id, priority: v })) }), `${list.length}件の重要度を「${nm}」にしました`, TD, refreshTasks);
     SEL.ui();
   });
+
+  // ---------- 予定のコピー（同じ時刻・同じ長さで、選んだ日に新しく作る） ----------
+  function copyAddDate(e, v) {
+    if (!S.copy || S.copy.id !== e.id || !v) return;
+    if (v === e.start) { toast("同じ日にはコピーできません。別の日を選んでください"); return; }
+    if (!S.copy.dates.includes(v)) S.copy.dates = [...S.copy.dates, v].sort();
+    render();
+  }
+  document.addEventListener("change", (ev) => {
+    const inp = ev.target.closest('input[id^="ecp-"]'); if (!inp || !S.copy) return;
+    const e = S.events.find((x) => x.id === S.copy.id); if (!e) return;
+    copyAddDate(e, inp.value);
+  });
+  function copyEvent(e, li) {
+    if (!S.copy || !S.copy.dates.length) return;
+    const dates = S.copy.dates.slice(), cal = e.cal, shown = S.selectedCals.includes(cal);
+    const loc = (x) => `${ymd(x)}T${pad(x.getHours())}:${pad(x.getMinutes())}:00`;
+    const jobs = dates.map((v, i) => {
+      const shift = diffDays(e.start, v);
+      let input, tmp;
+      if (e.allDay) {
+        input = { summary: e.title, calendarId: cal, allDay: true, startTime: v + "T00:00:00", endTime: addDays(e.endEx, shift) + "T00:00:00", notificationLevel: "NONE" };
+        tmp = { id: "tmp-" + Date.now() + "-" + i, own: true, cal, title: e.title, allDay: true, start: v, endEx: addDays(e.endEx, shift), startDT: null, endDT: null };
+      } else {
+        const st = new Date(e.startDT), en = new Date(e.endDT); st.setDate(st.getDate() + shift); en.setDate(en.getDate() + shift);
+        input = { summary: e.title, calendarId: cal, startTime: loc(st), endTime: loc(en), notificationLevel: "NONE" };
+        tmp = { id: "tmp-" + Date.now() + "-" + i, own: true, cal, title: e.title, allDay: false, start: v, endEx: addDays(e.endEx, shift), startDT: input.startTime, endDT: input.endTime };
+      }
+      return { v, input, tmp };
+    });
+    // 元のカードがコピー先へ飛んでいく
+    jobs.slice(0, 6).forEach((j, i) => setTimeout(() => FX.move(li, j.v, i === 0 ? `コピー ${dates.length}件！` : ""), i * 120));
+    S.copy = null;
+    quick(() => {
+      if (!shown) return null;
+      S.evByCal[cal] = [...(S.evByCal[cal] || []), ...jobs.map((j) => j.tmp)]; S.events = S.selectedCals.flatMap((id) => S.evByCal[id] || []);
+      return () => { S.evByCal[cal] = (S.evByCal[cal] || []).filter((x) => !jobs.some((j) => j.tmp === x)); S.events = S.selectedCals.flatMap((id) => S.evByCal[id] || []); };
+    }, async () => { for (const j of jobs) await call(GC, "create_event", j.input); },
+    `「${e.title}」を${dates.length}日にコピーしました（${dates.map((v) => md(v)).join("・")}）`, GC, () => refreshEvents([cal]));
+  }
 
   // 起動
   // ---------- デザインの切り替え（この端末にだけ記憶） ----------

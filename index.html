@@ -976,6 +976,13 @@ html body .acts-copy .cpdates { display: inline-flex; flex-wrap: wrap; gap: 4px;
 html body .acts-copy .cpd { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; font-weight: 700; padding: 2px 4px 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--c, #5ad1ff) 22%, var(--surface)); }
 html body .acts-copy .cpd button { all: unset; cursor: pointer; padding: 0 5px; font-weight: 900; opacity: .7; }
 html body .acts-copy .cpd button:hover { opacity: 1; }
+/* 右下の更新ボタン */
+html body .reloadfab { position: fixed; right: 16px; bottom: 66px; z-index: 900; border-radius: 999px; padding: 10px 16px; font-weight: 700; box-shadow: 0 6px 18px rgba(0,0,0,.18); background: var(--surface); color: var(--fg); }
+html body.selmode .reloadfab { display: none; }
+html body .reloadfab.spin { pointer-events: none; opacity: .75; }
+@keyframes rf-spin { to { transform: rotate(360deg); } }
+html body .reloadfab.spin .rfi { display: inline-block; animation: rf-spin .8s linear infinite; }
+@media (max-width: 600px) { html body .reloadfab { right: 10px; bottom: 56px; padding: 8px 12px; } }
 </style>
 </head>
 <body>
@@ -1075,6 +1082,7 @@ html body .acts-copy .cpd button:hover { opacity: 1; }
   <p class="note">このボードは個人で作ったもので、Todoist・Googleが作ったり支援したりしているものではありません。</p>
 </div>
 
+<button class="btn reloadfab" type="button" id="reloadFab" title="最新の状態に読み直す" aria-label="更新"><span class="rfi">↻</span> 更新</button>
 <button class="btn selfab" type="button" id="selFab" title="タスクをまとめて選んで、日付・グループ・重要度の変更、完了、削除ができます">☑ まとめて選ぶ</button>
 <div class="selbar" id="selBar" hidden role="region" aria-label="まとめて操作">
   <div class="selrow">
@@ -1784,6 +1792,12 @@ html body .acts-copy .cpd button:hover { opacity: 1; }
   }
 
   async function refresh() {
+    if (S.refreshing) return S.refreshing;
+    S.lastRefresh = Date.now();
+    S.refreshing = refreshInner().finally(() => { S.refreshing = null; });
+    return S.refreshing;
+  }
+  async function refreshInner() {
     if (GAUTH.valid()) DB.pull().catch(() => {}); // ほかの端末で変えた設定も読み直す
     $("refreshBtn").disabled = true;
     $("updated").textContent = "更新中…";
@@ -2863,6 +2877,11 @@ html body .acts-copy .cpd button:hover { opacity: 1; }
     refresh();
   };
   $("refreshBtn").onclick = () => manualRefresh();
+  $("reloadFab").onclick = async () => {
+    const b = $("reloadFab"); b.classList.add("spin");
+    try { manualRefresh(); await new Promise((r) => setTimeout(r, 300)); if (S.refreshing) await S.refreshing; } catch {}
+    b.classList.remove("spin"); toast(`${$("updated").textContent}しました`);
+  };
   $("mPrev").onclick = () => changeMonth(-1);
   $("mNext").onclick = () => changeMonth(1);
   $("mThis").onclick = () => changeMonth(0);
@@ -3254,7 +3273,13 @@ html body .acts-copy .cpd button:hover { opacity: 1; }
     await refresh();
     // 5分ごとに自動更新（画面が表示されているときだけ）。日付が変わったら描き直す
     let lastDay = today();
-    setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 5 * 60 * 1000);
+    setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 60 * 1000);
+    // iPadなどで画面を開いたままスリープ・別アプリから戻ったとき、20秒以上たっていたら読み直す
+    const comeBack = () => { if (document.visibilityState === "visible" && Date.now() - (S.lastRefresh || 0) > 20000) refresh(); };
+    document.addEventListener("visibilitychange", comeBack);
+    window.addEventListener("focus", comeBack);
+    window.addEventListener("pageshow", comeBack);
+    window.addEventListener("online", () => refresh());
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && today() !== lastDay) { lastDay = today(); $("addDate").value = lastDay; refresh(); } });
   })();
 })();
